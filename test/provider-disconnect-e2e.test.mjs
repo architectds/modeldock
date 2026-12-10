@@ -173,3 +173,81 @@ test("built bundle disconnects only the requested provider and keeps OpenCode ba
   catalog = JSON.parse(await readFile(catalogFile, "utf8"));
   assert.ok(catalog.models.every((entry) => !["opencode-go", "deepseek-official", "commandcode"].includes(catalogProvider(entry.slug))));
 });
+
+
+test("saved Command Code access and discovered models survive a fresh offline process", { timeout: 60_000 }, async (t) => {
+  const { mkdtemp } = await import("node:fs/promises");
+  const root = await mkdtemp(path.join(os.tmpdir(), "modeldock-commandcode-restart-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stateDir = path.join(root, "state");
+  const codexHome = path.join(root, "codex");
+  await mkdir(stateDir, { recursive: true });
+  await mkdir(codexHome, { recursive: true });
+  let offline = false;
+  const directory = http.createServer((req, res) => {
+    assert.equal(req.url, "/v1/models");
+    assert.equal(req.headers.authorization, "Bearer user_restart-fixture-commandcode-key");
+    res.writeHead(offline ? 503 : 200, { "content-type": "application/json" });
+    res.end(JSON.stringify(offline ? { error: "offline" } : { data: [
+      { id: "restart-fixture-model", name: "Restart fixture", context_length: 131072 },
+    ] }));
+  });
+  const upstreamPort = await listen(directory);
+  t.after(() => closeServer(directory));
+  const probe = http.createServer();
+  const port = await listen(probe);
+  await closeServer(probe);
+  const env = {
+    ...process.env,
+    MODELDOCK_PORT: String(port), MODELDOCK_STATE_DIR: stateDir, MODELDOCK_CONFIG_DIR: stateDir,
+    MODELDOCK_CODEX_HOME: codexHome, MODELDOCK_ENV_FILE: path.join(stateDir, ".env"),
+    MODELDOCK_PROFILE: "opencode-go", MODELDOCK_REQUIRE_CALLER_KEY: "0", MODELDOCK_MEMORY: "0",
+    MODELDOCK_MODEL_DISCOVERY: "1", MODELDOCK_NATIVE_MERGE: "0", MODELDOCK_REFRESH_NATIVE_CATALOG: "0",
+    MODELDOCK_AUTOSTART: "0", MODELDOCK_COMMANDCODE_BASE_URL: `http://127.0.0.1:${upstreamPort}/v1`,
+    // Empty credentials inherited from a launcher must not hide saved keys.
+    COMMANDCODE_API_KEY: "", OPENCODE_GO_TOKEN: "", DEEPSEEK_API_KEY: "",
+  };
+  let output = "";
+  const launch = () => {
+    const child = spawn(process.execPath, [bundle], { cwd: repoRoot, env, stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout.on("data", (chunk) => { output += chunk; });
+    child.stderr.on("data", (chunk) => { output += chunk; });
+    return child;
+  };
+  let child = launch();
+  t.after(() => stop(child));
+  await waitForStatus(port, child, () => output);
+  const api = `http://127.0.0.1:${port}`;
+  const saved = await fetch(`${api}/api/settings`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ commandcodeApiKey: "user_restart-fixture-commandcode-key" }),
+  });
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json()).tokenConfigured, true, "access is configured even before the first directory returns");
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const models = await (await fetch(`${api}/api/models`)).json();
+    if (models.options.some((m) => m.provider === "commandcode")) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  const catalogFile = path.join(stateDir, "codex-model-catalog.json");
+  assert.ok(JSON.parse(await readFile(catalogFile, "utf8")).models.some((m) => catalogProvider(m.slug) === "commandcode"));
+  await stop(child);
+  offline = true;
+  child = launch();
+  await waitForStatus(port, child, () => output);
+  const settings = await (await fetch(`${api}/api/settings`)).json();
+  assert.equal(settings.providers.find((p) => p.id === "commandcode").tokenConfigured, true);
+  assert.equal(settings.tokenConfigured, true);
+  const models = await (await fetch(`${api}/api/models`)).json();
+  assert.ok(models.options.some((m) => m.id === "restart-fixture-model@commandcode"));
+  assert.ok(JSON.parse(await readFile(catalogFile, "utf8")).models.some((m) => catalogProvider(m.slug) === "commandcode"));
+  const disconnected = await fetch(`${api}/api/providers/disconnect`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider: "commandcode" }),
+  });
+  assert.equal(disconnected.status, 200);
+  await stop(child);
+  child = launch();
+  await waitForStatus(port, child, () => output);
+  const after = await (await fetch(`${api}/api/models`)).json();
+  assert.ok(after.options.every((m) => m.provider !== "commandcode"), "cache never resurrects a disconnected provider");
+});

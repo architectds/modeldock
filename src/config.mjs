@@ -148,7 +148,9 @@ function applyEnvFile(file) {
   if (!existsSync(file)) return {};
   const entries = parseEnvFile(readFileSync(file, "utf8"));
   for (const [key, value] of Object.entries(entries)) {
-    if (process.env[key] === undefined) {
+    // Launchers can export an empty credential. It carries no usable override
+    // and must not hide a key saved by the dashboard on the previous run.
+    if (process.env[key] === undefined || (isSecretKey(key) && process.env[key] === "")) {
       process.env[key] = isSecretKey(key) ? decryptSecret(value) : value;
     }
   }

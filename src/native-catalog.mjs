@@ -44,11 +44,20 @@ function newestCodexInDir(binDir, binaryName) {
   }
 }
 
+function codexBinariesInApp(app) {
+  const resources = path.join(app, "Contents", "Resources");
+  return [
+    path.join(resources, "codex-cli", "bin", "codex"),
+    path.join(resources, "codex-cli", "CodexCLI.app", "Contents", "MacOS", "codex"),
+    path.join(resources, "codex"),
+  ];
+}
+
 export function codexAppCandidates(applicationsDir) {
   try {
     return readdirSync(applicationsDir, { withFileTypes: true })
       .filter((entry) => (entry.isDirectory() || entry.isSymbolicLink()) && entry.name.endsWith(".app"))
-      .map((entry) => path.join(applicationsDir, entry.name, "Contents", "Resources", "codex"))
+      .flatMap((entry) => codexBinariesInApp(path.join(applicationsDir, entry.name)))
       .filter((candidate) => existsSync(candidate))
       .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
   } catch {
@@ -67,12 +76,9 @@ export function desktopCodexCandidates(platform = process.platform) {
     const userApplications = path.join(os.homedir(), "Applications");
     return [...new Set([
       newestCodexInDir(path.join(os.homedir(), "Library", "Application Support", "OpenAI", "Codex", "bin"), "codex"),
-      "/Applications/Codex.app/Contents/Resources/codex",
-      "/Applications/ChatGPT.app/Contents/Resources/codex",
-      "/Applications/OpenAI Codex.app/Contents/Resources/codex",
-      path.join(userApplications, "Codex.app", "Contents", "Resources", "codex"),
-      path.join(userApplications, "ChatGPT.app", "Contents", "Resources", "codex"),
-      path.join(userApplications, "OpenAI Codex.app", "Contents", "Resources", "codex"),
+      ...["/Applications", userApplications].flatMap((directory) =>
+        ["Codex.app", "ChatGPT.app", "OpenAI Codex.app"].flatMap((app) =>
+          codexBinariesInApp(path.join(directory, app)))),
       ...codexAppCandidates("/Applications"),
       ...codexAppCandidates(userApplications),
     ].filter(Boolean))];

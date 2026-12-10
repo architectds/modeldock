@@ -37,7 +37,7 @@ import { readCodexSessionModel } from "./codex-session-model.mjs";
 // Re-exported: tests and embedders construct the service bag through
 // server.mjs, and that path stays stable across the services split.
 export { createServices };
-import { anyProviderRouteConfigured, canonicalModelRefOf, codexModelCatalog, labelForModelId, modelCatalogModels, modelInventory, modelOptions, modelOwnerOf, providerModels, providerOptions, providerRouteConfigured, publishedModelIds, visionOptionsAcrossProviders } from "./model-options.mjs";
+import { anyProviderAccessConfigured, canonicalModelRefOf, codexModelCatalog, labelForModelId, modelCatalogModels, modelInventory, modelOptions, modelOwnerOf, providerModels, providerOptions, providerRouteConfigured, publishedModelIds, visionOptionsAcrossProviders } from "./model-options.mjs";
 import { SUBAGENT_DEFAULT_MODEL, readSubagentModel, subagentModelOptions, subagentProviders, writeSubagentAgentFile } from "./subagent-config.mjs";
 import { NATIVE_PROVIDER } from "./native-provider.mjs";
 // Re-exported: tests and the config switcher import the catalog through
@@ -444,7 +444,7 @@ function settingsPayload(services) {
   const customEndpoints = remoteEndpoints(config);
   const primaryCustomEndpoint = customEndpoints[0] || null;
   return {
-    tokenConfigured: anyProviderRouteConfigured(config),
+    tokenConfigured: anyProviderAccessConfigured(config),
     providers: credentialProfiles()
       .map((profile) => ({
         id: profile.id,
@@ -1132,7 +1132,7 @@ export function createApp(services = createServices()) {
       ])),
       // This legacy field name is the wizard contract; a connected keyless
       // engine is equally able to unlock ON mode.
-      anyTokenConfigured: anyProviderRouteConfigured(config),
+      anyTokenConfigured: anyProviderAccessConfigured(config),
       autostart: settingsPayload(services).autostart,
     };
   }));

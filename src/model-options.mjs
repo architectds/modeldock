@@ -8,6 +8,7 @@
 // this module owns the model set.
 import {
   bareModelId,
+  credentialProfiles,
   DEFAULT_PROFILE_ID,
   enabledProviderOptions,
   modelAddressFor,
@@ -157,6 +158,13 @@ export { providerRouteConfigured };
 
 export function anyProviderRouteConfigured(config) {
   return profileOptions().some((provider) => providerRouteConfigured(config, provider.id));
+}
+
+// Credential presence is independent of directory availability. A configured
+// discovery-only provider can have no models yet while its first GET is pending.
+export function anyProviderAccessConfigured(config) {
+  return credentialProfiles().some((profile) => Boolean(config.tokens?.[profile.id]))
+    || anyProviderRouteConfigured(config);
 }
 
 // Vision is cross-provider, but only across providers that can actually serve

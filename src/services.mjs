@@ -6,7 +6,6 @@
 // module owns building it. Moved as-is from server.mjs.
 import path from "node:path";
 import os from "node:os";
-import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { atomicWriteJsonSync } from "./atomic-file.mjs";
 import { fileURLToPath } from "node:url";
@@ -35,99 +34,13 @@ import { stateFile } from "./state-dir.mjs";
 import { migrateSubagentAgentFile, readSubagentModel } from "./subagent-config.mjs";
 import { modelRefParts } from "./model-ref.mjs";
 import { urlHost } from "./loopback.mjs";
-import { codexModelCatalog, labelForModelId, modelOptions } from "./model-options.mjs";
+import { codexModelCatalog, modelOptions } from "./model-options.mjs";
 import { DEFAULT_ZSTD_MEMORY_BUDGET_BYTES, WeightedByteBudget } from "./zstd-ingress-budget.mjs";
-import { opencodeSessionHeaders } from "./upstream-headers.mjs";
+import { refreshProfileModels, restoreProfileModels } from "./provider-model-directory.mjs";
+export { refreshProfileModels } from "./provider-model-directory.mjs";
 import { createApiPricing } from "./api-pricing.mjs";
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
-
-export async function refreshProfileModels(profile, config, { fetchImpl = fetch } = {}) {
-  // Discovery is deliberately just GET /models. It must not become an implicit
-  // capability test: listing a model is sufficient to publish it, and an
-  // unsupported request is the provider's error to return to the user.
-  if (!profile?.modelDiscovery || !config?.modelDiscoveryEnabled) return { changed: false, discovered: 0 };
-  const token = config.tokens?.[profile.id];
-  if (!token) return { changed: false, discovered: 0 };
-  try {
-    const sources = profile.discoverySources?.(config) || [{ baseUrl: profile.baseUrlFor(config) }];
-    const failures = [];
-    // Independent requests: a broken Go directory must not suppress Zen free
-    // models (or vice versa). Merge in source order, not response arrival order.
-    const listings = await Promise.all(sources.map(async (source) => {
-      const base = source.baseUrl.replace(/\/+$/, "");
-      try {
-        const response = await fetchImpl(`${base}/models`, {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            ...opencodeSessionHeaders({ provider: profile.id, url: base }, { sessionId: randomUUID() }),
-          },
-          signal: AbortSignal.timeout(10_000),
-        });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const entries = (await response.json())?.data;
-        if (!Array.isArray(entries)) throw new Error("invalid model directory");
-        return entries.filter((entry) => typeof entry?.id === "string" && entry.id
-          && (!source.acceptsModel || source.acceptsModel(entry.id)));
-      } catch (error) {
-        failures.push(error);
-        console.log(`[gate] ${profile.id} model directory ${base} failed: ${error.message}`);
-        return [];
-      }
-    }));
-    // The directory entry is kept beside the id rather than thrown away, because a
-    // provider that publishes a real context window should have that number used
-    // instead of the shared conservative fallback. Only the provider's own
-    // discoveryModel ever reads it, so providers whose directory publishes no
-    // per-model facts are unaffected.
-    const directory = new Map();
-    for (const entries of listings) for (const entry of entries) {
-      if (!directory.has(entry.id)) directory.set(entry.id, entry);
-    }
-    const fetchedIds = [...directory.keys()];
-    if (!fetchedIds.length) return { changed: false, discovered: 0, ...(failures.length ? { error: failures[0] } : {}) };
-    const existing = profile.availableModels || [];
-    const existingById = new Map(existing.map((model) => [model.id, model]));
-    const unknown = fetchedIds
-      .filter((id) => !existingById.has(id))
-      .sort((a, b) => a.localeCompare(b))
-      .map((id) => {
-        const endpoint = profile.discoveryTransportFor?.(id) || "responses";
-        // Discovery grants no capability. A listed id proves only that the provider
-        // answers for it; vision needs the window, input normalizer and image path that
-        // only a declaration carries, so an undescribed row is published as text-only
-        // until someone declares it. The removed discoveryVisionFor exception did the
-        // opposite: it published supportsVision for two DeepSeek rows that had no
-        // window, no normalizer and no ladder, and because the rows themselves were
-        // discovered they disappeared on every restart until a refresh put them back -
-        // which surfaced as the addressed-provider 503 "endpoint was removed".
-        const declared = profile.discoveryModel ? profile.discoveryModel(id, directory.get(id)) : {};
-        const candidate = declared && {
-          id, label: labelForModelId(id), endpoint, supportsVision: false, visionStatus: "unknown", status: "available",
-          ...declared,
-        };
-        // A provider can list models for several dialects. Directory discovery
-        // is not permission to publish an Anthropic /messages model through an
-        // OpenAI bridge we do not implement. The provider declares the endpoint
-        // families the gateway actually supports; no model request is made.
-        const transport = candidate?.endpoint || endpoint;
-        return candidate && profile.discoveryTransports?.has(transport) ? candidate : null;
-      })
-      .filter(Boolean);
-    if (!unknown.length) return { changed: false, discovered: 0 };
-    const models = [
-      ...existing,
-      ...unknown,
-    ];
-    profile.availableModels = models;
-    applyVisionOverrides([profile], config.visionOverrides, { modelAddressFor });
-    console.log(`[gate] discovered ${unknown.length} ${profile.id} model(s): ${models.length} total`);
-    return { changed: true, discovered: unknown.length };
-  } catch (error) {
-    console.log(`[gate] ${profile.id} model discovery failed: ${error.message}`);
-    return { changed: false, discovered: 0, error };
-  }
-}
 
 // First boot has no cached native catalog when loadConfig runs. Once the
 // asynchronous Codex capture lands, fill that one genuinely unconfigured
@@ -155,6 +68,7 @@ export function createServices(config = loadConfig()) {
   // loadConfig always supplies `tokens`; test fixtures build config objects by
   // hand, so make the runtime copy self-consistent before routes mutate it.
   mutableConfig.tokens = mutableConfig.tokens || {};
+  for (const profile of allProfiles()) restoreProfileModels(profile, mutableConfig);
   const metrics = new Metrics({ recentLimit: mutableConfig.recentLimit });
   const apiPricing = createApiPricing({
     file: mutableConfig.apiPricesFile,
