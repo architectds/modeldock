@@ -135,7 +135,11 @@ if (-not $nodeExe) {
               ).Replace("-", "").ToLowerInvariant()
               if ($actual -ne $expected.ToLowerInvariant()) { throw "SHA256 mismatch for $zipName (expected $expected)" }
             Write-Host "  extracting..."
-            Expand-Archive -LiteralPath (Join-Path $stageDir $zipName) -DestinationPath $stageDir -Force
+            # The stage is fresh, so no overwrite overload is needed. Calling
+            # .NET directly also avoids a newer Microsoft.PowerShell.Archive
+            # module selecting a .NET Core-only overload in Windows PS 5.1.
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            [System.IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $stageDir $zipName), $stageDir)
             $extracted = Join-Path $stageDir "node-$nodeVer-win-$arch"
             if (-not (Test-Path -LiteralPath (Join-Path $extracted "node.exe"))) { throw "Extracted archive is missing node.exe" }
             if (Test-Path -LiteralPath $targetDir) { Remove-Item -LiteralPath $targetDir -Recurse -Force }
