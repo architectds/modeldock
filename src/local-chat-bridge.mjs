@@ -91,19 +91,95 @@ function chatContent(content, itemType = "message", mediaMarker = "", notes = nu
   return parts;
 }
 
-function chatTools(tools, mediaMarker = "", notes = null) {
+function toolSchemaType(schema) {
+  if (!schema || typeof schema !== "object") return undefined;
+  const declared = Array.isArray(schema.type)
+    ? schema.type.find((type) => type !== "null")
+    : schema.type;
+  if (typeof declared === "string") return declared;
+  for (const branch of [...(schema.anyOf || []), ...(schema.oneOf || [])]) {
+    const type = toolSchemaType(branch);
+    if (type !== "null" && type) return type;
+  }
+  if (schema.properties && typeof schema.properties === "object") return "object";
+  if (schema.items) return "array";
+  const firstEnum = Array.isArray(schema.enum) ? schema.enum.find((value) => value !== null) : undefined;
+  if (firstEnum !== undefined) {
+    if (typeof firstEnum === "string") return "string";
+    if (typeof firstEnum === "number") return Number.isInteger(firstEnum) ? "integer" : "number";
+    if (typeof firstEnum === "boolean") return "boolean";
+  }
+  return undefined;
+}
+
+function toolSchemaNullable(schema) {
+  if (!schema || typeof schema !== "object") return false;
+  if (Array.isArray(schema.type) && schema.type.includes("null")) return true;
+  return [...(schema.anyOf || []), ...(schema.oneOf || [])].some((branch) => branch?.type === "null");
+}
+
+function toolPropertySchema(schema) {
+  if (!schema || typeof schema !== "object") return {};
+  const type = toolSchemaType(schema);
+  const nullable = toolSchemaNullable(schema);
+  if (!type) return {};
+  const value = [type, ...(nullable ? ["null"] : [])];
+  const compactType = value.length === 1 ? value[0] : value;
+  if (type === "object") return { type: compactType };
+  if (type === "array") {
+    const itemType = toolSchemaType(schema.items);
+    return {
+      type: compactType,
+      ...(itemType ? { items: { type: itemType } } : {}),
+    };
+  }
+  const enumValues = Array.isArray(schema.enum)
+    ? schema.enum.filter((entry) => ["string", "number", "boolean"].includes(typeof entry))
+    : [];
+  return {
+    type: compactType,
+    ...(enumValues.length ? { enum: enumValues } : {}),
+  };
+}
+
+// Ember 1.1's provider validator caps JSON-schema depth and breadth even though
+// it accepts all of Codex's 347 function declarations. Keep every callable name,
+// full tool description, top-level argument name/type/required contract, but do
+// not repeat nested Connector schemas that the model cannot use until it has
+// selected the tool. The target provider still validates the actual arguments.
+function flattenToolParameters(schema) {
+  if (!schema || typeof schema !== "object") return { type: "object", properties: {} };
+  const properties = {};
+  for (const [name, property] of Object.entries(schema.properties || {})) {
+    properties[name] = toolPropertySchema(property);
+  }
+  const required = Array.isArray(schema.required)
+    ? schema.required.filter((name) => typeof name === "string" && Object.hasOwn(properties, name))
+    : [];
+  return {
+    type: "object",
+    properties,
+    ...(required.length ? { required } : {}),
+  };
+}
+
+function chatTools(tools, mediaMarker = "", notes = null, { toolSchemaMode = "" } = {}) {
   if (!Array.isArray(tools)) return { tools: [], customToolNames: new Set() };
   const customToolNames = new Set();
   const converted = [];
   for (const tool of tools) {
     if (!tool || typeof tool !== "object") continue;
     if (tool.type === "function" && typeof tool.name === "string" && tool.name) {
+      const parameters = escapeMediaMarkerValue(
+        tool.parameters || tool.inputSchema || { type: "object", properties: {}, additionalProperties: false },
+        mediaMarker,
+      );
       converted.push({
         type: "function",
         function: {
           name: tool.name,
           ...(typeof tool.description === "string" && tool.description ? { description: escapeMediaMarkerText(tool.description, mediaMarker) } : {}),
-          parameters: escapeMediaMarkerValue(tool.parameters || tool.inputSchema || { type: "object", properties: {}, additionalProperties: false }, mediaMarker),
+          parameters: toolSchemaMode === "flat" ? flattenToolParameters(parameters) : parameters,
           ...(tool.strict === true ? { strict: true } : {}),
         },
       });
@@ -196,7 +272,12 @@ function reasoningContent(item, mediaMarker = "") {
   return text || summary;
 }
 
-export function responsesToChat(payload, { toolArgumentsAsObjects = false, mediaMarker = "", cachePrompt = true } = {}) {
+export function responsesToChat(payload, {
+  toolArgumentsAsObjects = false,
+  mediaMarker = "",
+  cachePrompt = true,
+  toolSchemaMode = "",
+} = {}) {
   if (!payload || !Array.isArray(payload.input)) {
     throw new LocalChatBridgeError("input", "Local Chat bridge needs a Responses input array.");
   }
@@ -327,7 +408,7 @@ export function responsesToChat(payload, { toolArgumentsAsObjects = false, media
     foldItem(item, String(item.type || "unknown"), `unsupported item ${String(item.type || "unknown")}`);
   }
   flushAssistant();
-  const convertedTools = chatTools(payload.tools, mediaMarker, degraded);
+  const convertedTools = chatTools(payload.tools, mediaMarker, degraded, { toolSchemaMode });
   const chat = {
     model: payload.model,
     messages,

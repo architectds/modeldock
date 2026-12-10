@@ -684,8 +684,24 @@ const COMMAND_CODE_VISION_MODELS = new Set([
   "xai/grok-4.6",
 ]);
 
+// Ember 1.1 is served through Command Code's Chat bridge, but its validator
+// rejects the current Codex desktop catalog once the nested JSON Schema depth
+// and breadth cross a provider limit. The raw app request contains 347 tools and
+// fails with an opaque HTTP 400 even though the same request succeeds after its
+// top-level argument shapes are retained and nested property schemas are
+// flattened. Keep this model-specific: other Command Code models accept the full
+// schema and must not lose detail.
+const COMMAND_CODE_FLAT_TOOL_SCHEMA_MODELS = new Set([
+  "meta/muse-ember-1.1",
+  "meta/muse-ember-1.1:free",
+]);
+
 function commandCodeModelSeesImages(id) {
   return COMMAND_CODE_VISION_MODELS.has(String(id || ""));
+}
+
+function commandCodeToolSchemaMode(id) {
+  return COMMAND_CODE_FLAT_TOOL_SCHEMA_MODELS.has(bareModelId(id)) ? "flat" : undefined;
 }
 
 const COMMAND_CODE_PROFILE = {
@@ -835,6 +851,7 @@ defineRouting(COMMAND_CODE_PROFILE, {
     model: bareModelId(model),
     url: `${COMMAND_CODE_PROFILE.baseUrlFor(config, model)}/chat/completions`,
     transport: "chat",
+    toolSchemaMode: commandCodeToolSchemaMode(model),
     token: config?.tokens?.[COMMAND_CODE_PROFILE.id] || "",
   }),
 });

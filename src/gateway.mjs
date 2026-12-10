@@ -4004,6 +4004,7 @@ export async function relayCompaction(payload, res, services, { signal } = {}, v
         toolArgumentsAsObjects: target.toolArgumentsAsObjects,
         mediaMarker: target.mediaMarker,
         cachePrompt: Boolean(target.cachePrompt),
+        toolSchemaMode: target.toolSchemaMode,
       }).payload
       : null;
     const upstreamRequest = serializedBody({ ...(chatSummary || summarizeBody), model: upstreamModel });
@@ -4316,6 +4317,7 @@ export async function relayResponses(payload, res, services, { signal } = {}) {
         toolArgumentsAsObjects: target.toolArgumentsAsObjects,
         mediaMarker: target.mediaMarker,
         cachePrompt: Boolean(target.cachePrompt),
+        toolSchemaMode: target.toolSchemaMode,
       })
       : null;
     // An item this transport cannot represent is folded into the transcript rather
