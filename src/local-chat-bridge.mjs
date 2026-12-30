@@ -163,7 +163,7 @@ function flattenToolParameters(schema) {
   };
 }
 
-function chatTools(tools, mediaMarker = "", notes = null, { toolSchemaMode = "" } = {}) {
+function chatTools(tools, mediaMarker = "", notes = null, { toolSchemaMode = "", toolCountLimit = 0 } = {}) {
   if (!Array.isArray(tools)) return { tools: [], customToolNames: new Set() };
   const customToolNames = new Set();
   const converted = [];
@@ -207,6 +207,33 @@ function chatTools(tools, mediaMarker = "", notes = null, { toolSchemaMode = "" 
     // failing the turn helps nobody: leave it out so the model answers with the
     // tools it can see, and record that we did.
     notes?.push(`tool type ${String(tool.type || "unknown")}`);
+  }
+  if (toolCountLimit > 0 && converted.length > toolCountLimit) {
+    // The provider hard-caps how many declarations one request may carry, and a
+    // request over the cap fails whole. Shed third-party connector declarations
+    // first, last-declared first - Codex places its core tools ahead of the
+    // connector catalog, and ModelDock's own contract tools (vision delegation,
+    // goals) must keep working - then plain tail tools only if connectors alone
+    // cannot reach the cap. The model never sees a dropped tool, so it cannot
+    // call one; everything else about the turn is unchanged.
+    const keep = new Array(converted.length).fill(true);
+    let excess = converted.length - toolCountLimit;
+    for (let index = converted.length - 1; index >= 0 && excess > 0; index -= 1) {
+      const name = converted[index].function.name;
+      if (name.startsWith("mcp__") && !name.startsWith("mcp__modeldock__")) {
+        keep[index] = false;
+        excess -= 1;
+      }
+    }
+    for (let index = converted.length - 1; index >= 0 && excess > 0; index -= 1) {
+      if (keep[index]) {
+        keep[index] = false;
+        excess -= 1;
+      }
+    }
+    const kept = converted.filter((_, index) => keep[index]);
+    notes?.push(`${converted.length - kept.length} tool declarations over the provider's ${toolCountLimit}-tool cap`);
+    return { tools: kept, customToolNames };
   }
   return { tools: converted, customToolNames };
 }
@@ -277,6 +304,7 @@ export function responsesToChat(payload, {
   mediaMarker = "",
   cachePrompt = true,
   toolSchemaMode = "",
+  toolCountLimit = 0,
 } = {}) {
   if (!payload || !Array.isArray(payload.input)) {
     throw new LocalChatBridgeError("input", "Local Chat bridge needs a Responses input array.");
@@ -408,7 +436,7 @@ export function responsesToChat(payload, {
     foldItem(item, String(item.type || "unknown"), `unsupported item ${String(item.type || "unknown")}`);
   }
   flushAssistant();
-  const convertedTools = chatTools(payload.tools, mediaMarker, degraded, { toolSchemaMode });
+  const convertedTools = chatTools(payload.tools, mediaMarker, degraded, { toolSchemaMode, toolCountLimit });
   const chat = {
     model: payload.model,
     messages,

@@ -18,10 +18,16 @@ const fixture = JSON.parse(
 
 const EMBER_PAID = "meta/muse-ember-1.1";
 const EMBER_FREE = "meta/muse-ember-1.1:free";
-const DEEPSEEK = "deepseek/deepseek-v4.1-flash";
+// Measured 2026-12-30: this model's host caps a request at 256 tool
+// declarations (257 fails invalid_request_error), while deepseek-v4-flash
+// still accepts the complete Codex catalog.
+const DEEPSEEK_CAPPED = "deepseek/deepseek-v4.1-flash";
+const DEEPSEEK_FULL = "deepseek/deepseek-v4-flash";
+const TOOL_CAP = 256;
 const EMBER_PAID_SLUG = `${EMBER_PAID}@commandcode`;
 const EMBER_FREE_SLUG = `${EMBER_FREE}@commandcode`;
-const DEEPSEEK_SLUG = `${DEEPSEEK}@commandcode`;
+const DEEPSEEK_CAPPED_SLUG = `${DEEPSEEK_CAPPED}@commandcode`;
+const DEEPSEEK_FULL_SLUG = `${DEEPSEEK_FULL}@commandcode`;
 
 function listen(server) {
   return new Promise((resolve, reject) => {
@@ -119,7 +125,8 @@ test("Ember 1.1 retains the complete app tool inventory without exceeding Comman
       return res.end(JSON.stringify({ data: [
         { id: EMBER_PAID, name: "Muse Ember 1.1" },
         { id: EMBER_FREE, name: "Muse Ember 1.1 Free" },
-        { id: DEEPSEEK, name: "DeepSeek V4.1 Flash" },
+        { id: DEEPSEEK_CAPPED, name: "DeepSeek V4.1 Flash" },
+        { id: DEEPSEEK_FULL, name: "DeepSeek V4 Flash" },
       ] }));
     }
     if (req.method !== "POST" || req.url !== "/provider/v1/chat/completions") {
@@ -132,7 +139,17 @@ test("Ember 1.1 retains the complete app tool inventory without exceeding Comman
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     requests.push(body);
 
-    const expectedTools = [EMBER_PAID, EMBER_FREE].includes(body.model) ? 347 : 346;
+    // The measured cap answers first, exactly as the live host does: a request
+    // over 256 declarations fails whole with the same opaque error, so a bundle
+    // that does not shed tools cannot pass this leg.
+    if (body.model === DEEPSEEK_CAPPED && (body.tools?.length || 0) > TOOL_CAP) {
+      res.writeHead(400, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: "The provider rejected this request (type: invalid_request_error).", type: "invalid_request_error" } }));
+    }
+    // Ember and the text-only reference carry 347; the capped vision model's
+    // pipeline hides one of the vision pair before the cap, so the cap itself
+    // is what this leg pins.
+    const expectedTools = body.model === DEEPSEEK_CAPPED ? TOOL_CAP : 347;
     if (body.tools?.length !== expectedTools) {
       res.writeHead(400, { "content-type": "application/json" });
       return res.end(JSON.stringify({ error: { message: `expected ${expectedTools} tools, saw ${body.tools?.length || 0}`, type: "invalid_request_error" } }));
@@ -146,7 +163,7 @@ test("Ember 1.1 retains the complete app tool inventory without exceeding Comman
           error: { message: `The provider rejected this request. ${offending.function.name} retained nested schema`, type: "invalid_request_error" },
         }));
       }
-    } else if (body.model === DEEPSEEK) {
+    } else if (body.model === DEEPSEEK_FULL) {
       const complex = body.tools.find((tool) => tool.function?.name?.endsWith("gmail___create_draft"));
       assert.ok(complex, "the complex app tool must reach the non-Ember CommandCode route");
       assert.ok(nestedProperties(complex), "non-Ember CommandCode models must retain their full nested schema");
@@ -188,7 +205,8 @@ test("Ember 1.1 retains the complete app tool inventory without exceeding Comman
   await Promise.all([
     waitForModel(gatewayPort, EMBER_PAID_SLUG),
     waitForModel(gatewayPort, EMBER_FREE_SLUG),
-    waitForModel(gatewayPort, DEEPSEEK_SLUG),
+    waitForModel(gatewayPort, DEEPSEEK_CAPPED_SLUG),
+    waitForModel(gatewayPort, DEEPSEEK_FULL_SLUG),
   ]);
 
   const send = async (model) => {
@@ -204,13 +222,41 @@ test("Ember 1.1 retains the complete app tool inventory without exceeding Comman
 
   await send(EMBER_PAID_SLUG);
   await send(EMBER_FREE_SLUG);
-  await send(DEEPSEEK_SLUG);
+  await send(DEEPSEEK_CAPPED_SLUG);
+  await send(DEEPSEEK_FULL_SLUG);
 
-  assert.deepEqual(requests.map((body) => body.model), [EMBER_PAID, EMBER_FREE, DEEPSEEK]);
+  assert.deepEqual(requests.map((body) => body.model), [EMBER_PAID, EMBER_FREE, DEEPSEEK_CAPPED, DEEPSEEK_FULL]);
   for (const body of requests.slice(0, 2)) {
     const createDraft = body.tools.find((tool) => tool.function.name.endsWith("gmail___create_draft"));
     assert.ok(createDraft, "the tool that crossed the old boundary must still be callable");
     assert.equal(createDraft.function.parameters.properties.payload.type, "object");
     assert.equal(createDraft.function.parameters.properties.payload.properties, undefined);
+  }
+
+  // The capped route sheds third-party connector declarations only: everything
+  // Codex and ModelDock own keeps working, and the full route is the reference
+  // for what was shed.
+  const capped = requests[2];
+  const full = requests[3];
+  assert.equal(capped.tools.length, TOOL_CAP);
+  const cappedNames = new Set(capped.tools.map((tool) => tool.function.name));
+  for (const name of ["exec_command", "apply_patch", "get_goal", "create_goal", "update_goal"]) {
+    assert.ok(cappedNames.has(name), `${name} must survive the tool cap`);
+  }
+  // A vision model's image path is preview_images (vision_inspect is hidden for
+  // it on purpose); a text model's is vision_inspect. Either way the cap must
+  // not shed the one this model relies on, even though both are mcp__ names.
+  assert.ok([...cappedNames].some((name) => name === "view_image"
+    || name.endsWith("vision_inspect") || name.endsWith("preview_images")),
+    "image handling must survive the tool cap");
+  // Every tool Codex or ModelDock owns on the full route also reaches the capped
+  // route: only third-party connector declarations may be shed. The vision pair
+  // differs between the two models' pipelines (capped is a vision model, the
+  // reference is text-only), so it is asserted separately above.
+  const visionPair = new Set(["view_image", "vision_inspect"]);
+  for (const tool of full.tools) {
+    const name = tool.function.name;
+    if (name.startsWith("mcp__") || visionPair.has(name)) continue;
+    assert.ok(cappedNames.has(name), `${name} must survive the tool cap`);
   }
 });

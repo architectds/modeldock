@@ -704,6 +704,22 @@ function commandCodeToolSchemaMode(id) {
   return COMMAND_CODE_FLAT_TOOL_SCHEMA_MODELS.has(bareModelId(id)) ? "flat" : undefined;
 }
 
+// Measured 2026-12-30 against the live Provider API with the captured Codex
+// desktop package: deepseek/deepseek-v4.1-flash answers 200 at 256 tool
+// declarations and invalid_request_error at 257, independent of request bytes
+// (a flattened 347-tool body smaller than a passing 256-tool one still fails)
+// and of the session-id header. Every sibling (v4-pro, v4-flash,
+// v4.1-flash-fast, v4.1-flash-ultrafast) accepts the full catalog. Cap only
+// the measured model: shedding declarations loses capability, so it must stay
+// as narrow as the breakage.
+const COMMAND_CODE_TOOL_COUNT_LIMITS = new Map([
+  ["deepseek/deepseek-v4.1-flash", 256],
+]);
+
+function commandCodeToolCountLimit(id) {
+  return COMMAND_CODE_TOOL_COUNT_LIMITS.get(bareModelId(id)) || 0;
+}
+
 const COMMAND_CODE_PROFILE = {
   id: "commandcode",
   label: "Command Code",
@@ -852,6 +868,7 @@ defineRouting(COMMAND_CODE_PROFILE, {
     url: `${COMMAND_CODE_PROFILE.baseUrlFor(config, model)}/chat/completions`,
     transport: "chat",
     toolSchemaMode: commandCodeToolSchemaMode(model),
+    toolCountLimit: commandCodeToolCountLimit(model),
     token: config?.tokens?.[COMMAND_CODE_PROFILE.id] || "",
   }),
 });
