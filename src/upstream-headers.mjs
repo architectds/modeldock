@@ -43,11 +43,23 @@ export function opencodeSessionHeaders(target, { incomingHeaders, sessionId = ""
   return id ? { "x-opencode-session": id } : {};
 }
 
+export function commandCodeSessionHeaders(target, { incomingHeaders, sessionId = "" } = {}) {
+  if (target.provider !== "commandcode") return {};
+  // Since December 23, 2026 the Command Code Provider API requires one stable
+  // session id per conversation on /chat/completions, /responses and /messages
+  // (400 session_id_required on GOAT/Pro/Max without it), and uses it to route
+  // the conversation's prompt cache. Same discipline as Go above: reuse the
+  // caller's conversation identity, never invent one per request or retry.
+  const id = sessionId || conversationIdFrom(incomingHeaders);
+  return id ? { "CommandCode-Session-Id": id } : {};
+}
+
 export function upstreamHeaders(target, { incomingHeaders, sessionId = "" } = {}) {
   return {
     ...(target.token ? { Authorization: `Bearer ${target.token}` } : {}),
     "Content-Type": "application/json",
     "User-Agent": "modeldock-gateway/0.1",
     ...opencodeSessionHeaders(target, { incomingHeaders, sessionId }),
+    ...commandCodeSessionHeaders(target, { incomingHeaders, sessionId }),
   };
 }

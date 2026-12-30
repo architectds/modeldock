@@ -163,6 +163,7 @@ test("built bundle bridges the complete Codex package to Command Code Chat", asy
   const root = await mkdtemp(path.join(os.tmpdir(), "modeldock-codex-wire-commandcode-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const requests = [];
+  const sessionIds = [];
   const nativeRequests = [];
   const upstream = http.createServer(async (req, res) => {
     const rejectWith = (status, error) => {
@@ -221,6 +222,7 @@ test("built bundle bridges the complete Codex package to Command Code Chat", asy
       }));
     }
     requests.push(body);
+    sessionIds.push(String(req.headers["commandcode-session-id"] || ""));
     // The vendor's real root carries /provider/v1, so the bridge must land on its
     // chat surface and nowhere else.
     if (req.url !== "/provider/v1/chat/completions") {
@@ -378,6 +380,13 @@ test("built bundle bridges the complete Codex package to Command Code Chat", asy
     "Inspect both sources before continuing.", "the reasoning half of a bridged turn has to come back on the next hop");
   assert.ok(requests[1].messages.some((message) => message.role === "tool" && message.tool_call_id === "call_cmd_a"));
   assert.ok(requests[1].messages.some((message) => message.role === "tool" && message.tool_call_id === "call_cmd_b"));
+  // Since 2026-12-23 the Command Code Provider API requires one stable session
+  // id per conversation on every inference request (400 session_id_required on
+  // paid plans without it), and routes the conversation's prompt cache by it.
+  assert.equal(sessionIds[0], "full-commandcode-chat-fixture",
+    "the bridge must forward the conversation id as CommandCode-Session-Id");
+  assert.equal(new Set(sessionIds.slice(0, 2)).size, 1,
+    "one conversation keeps one stable Command Code session id across turns");
 
   const secondOutput = completedResponse(second).output;
   const third = await send([...fixture.request.input, ...firstTurn, ...secondOutput,
@@ -578,4 +587,9 @@ test("built bundle bridges the complete Codex package to Command Code Chat", asy
   assert.equal(requests.length, chatRequests + 1, "the address is forwarded rather than substituted");
   assert.equal(requests.at(-1).model, "claude-sonnet-5", "the picked model, not the dashboard model, reaches the wire");
   assert.match(claudeTurnBody, /Anthropic Messages shape/, "the user sees the provider's own refusal");
+
+  assert.equal(sessionIds.length, requests.length, "every provider request records its session header");
+  const missing = sessionIds.filter((sid) => !sid).length;
+  assert.equal(missing, 0,
+    `every Command Code inference request must carry CommandCode-Session-Id (${missing} of ${sessionIds.length} were bare)`);
 });
